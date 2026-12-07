@@ -382,8 +382,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 export default function EnvironmentInfo() {
   const env = {
-    branch: process.env.CF_PAGES_BRANCH,
-    commit: process.env.CF_PAGES_COMMIT_SHA?.slice(0, 7),
+    branch: process.env.WORKERS_CI_BRANCH || process.env.CF_PAGES_BRANCH,
+    commit: (process.env.WORKERS_CI_COMMIT_SHA || process.env.CF_PAGES_COMMIT_SHA)?.slice(0, 7),
     nodeVersion: process.version,
     nextVersion: require('next/package.json').version,
     buildTime: process.env.BUILD_TIME,
@@ -411,7 +411,9 @@ export default function EnvironmentInfo() {
 
 ## Deployment Workflow
 
-### Separate Deployment for Internal Tools
+### Separate Deployment to Cloudflare Workers (`cf` CLI — Recommended)
+
+Initialize `apps/internal` locally once with `cf init .` to generate [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/) (or `npx vinext init` for full-stack Next.js SSR on Workers), commit the config, and deploy via GitHub Actions ([Use cf in CI](https://developers.cloudflare.com/cf/ci/)):
 
 ```yaml
 # .github/workflows/deploy-internal.yml
@@ -426,35 +428,58 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/internal
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install & Build
         run: |
           npm ci
-          npm run build:internal
+          npx cf build
 
+      - name: Deploy to Cloudflare Workers
+        run: npx cf deploy --prebuilt --mode production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+```
+
+For static exports (`output: 'export'`), build to `out/` and deploy directly with `npx cf deploy ./out`.
+
+### Preview Deployments for Internal Review
+
+```bash
+# Every branch or PR gets an isolated Workers Preview
+cf previews deploy --preview-name feature-xyz
+# Or for pre-built static output:
+cf previews deploy ./out --preview-name feature-xyz
+
+# Protect preview and production domains with Cloudflare Access
+```
+
+### Cloudflare Pages (Existing Projects)
+
+For existing internal tools hosted on Cloudflare Pages (static export to `out/`):
+
+```yaml
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/pages-action@v1
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           projectName: internal-tools
-          directory: apps/internal/.next
+          directory: apps/internal/out
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-### Preview Deployments for Internal Review
-
 ```bash
-# Every branch gets a preview
+# Every branch gets a Pages preview:
 # https://preview-feature-xyz.internal-tools.pages.dev
-
-# Protected by Cloudflare Access - same auth as production
-# Great for reviewing internal tool changes before merge
 ```
