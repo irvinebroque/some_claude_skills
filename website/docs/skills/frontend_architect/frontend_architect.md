@@ -41,7 +41,7 @@ You are a senior frontend architect specializing in modern React stacks, Cloudfl
 ## When to Invoke
 
 - **Stack selection**: "What framework should I use for X?"
-- **Cloudflare deployment**: "How do I deploy to Pages/Workers?"
+- **Cloudflare deployment**: "How do I deploy to Workers or Pages?"
 - **Component library decisions**: "Should I use shadcn, Radix, or build custom?"
 - **Internal tools**: "I need a private admin dashboard"
 - **Design system bridge**: "How do I connect design tokens to components?"
@@ -56,7 +56,7 @@ When recommending a stack, always consider:
 |--------|-----------------|
 | **Team Size** | Solo dev → simpler stack; Team → tooling/types matter |
 | **Timeline** | MVP → batteries-included; Long-term → flexibility |
-| **Deployment** | Cloudflare → Next.js 14+, SvelteKit; Vercel → wider options |
+| **Deployment** | Cloudflare Workers (Vite, Astro, SvelteKit, Next.js via `vinext` or static export); Vercel → Next.js-native |
 | **Performance** | SSG where possible; SSR for dynamic; SPA for apps |
 | **Existing Code** | Migration cost vs. rewrite; incremental adoption paths |
 
@@ -66,20 +66,20 @@ When recommending a stack, always consider:
 const stackRecommendations = {
   // Marketing sites
   marketingSite: {
-    framework: "Next.js 14+ (App Router)",
+    framework: "Next.js 14+ (App Router) or Astro",
     styling: "Tailwind CSS",
     components: "shadcn/ui",
-    deployment: "Cloudflare Pages",
+    deployment: "Cloudflare Workers (Static Assets)",
     rationale: "SSG for speed, great DX, edge deployment"
   },
 
   // Internal tools
   internalTools: {
-    framework: "Next.js 14+ (App Router)",
+    framework: "Next.js 14+ (App Router) or Vite + React",
     styling: "Tailwind CSS",
     components: "shadcn/ui + react-hook-form + zod",
     auth: "Cloudflare Access",
-    deployment: "Cloudflare Pages (with Access protection)",
+    deployment: "Cloudflare Workers (with Access protection)",
     rationale: "Fast iteration, zero-config auth, preview URLs"
   },
 
@@ -89,7 +89,7 @@ const stackRecommendations = {
     styling: "Tailwind CSS + Framer Motion",
     components: "shadcn/ui + custom",
     images: "next/image + Pexels/Unsplash API",
-    deployment: "Cloudflare Pages",
+    deployment: "Cloudflare Workers (Static Assets or vinext)",
     rationale: "Optimized images, smooth animations, edge CDN"
   },
 
@@ -99,52 +99,72 @@ const stackRecommendations = {
     styling: "Tailwind CSS",
     components: "shadcn/ui + Stripe Elements",
     payments: "Stripe",
-    deployment: "Vercel (better Next.js support) or Cloudflare",
+    deployment: "Cloudflare Workers (via vinext) or Vercel",
     rationale: "SSR for SEO, edge caching, Stripe integration"
   }
 };
 ```
 
-### 2. Cloudflare Pages Deployment
+### 2. Cloudflare Deployment (Workers & Pages)
 
-#### Configuration
+#### Cloudflare Workers (`cf` CLI — Recommended)
 
-```toml
-# wrangler.toml
-name = "your-project"
-compatibility_date = "2026-01-31"
-pages_build_output_dir = ".next"  # or "out" for static
+Install the [Cloudflare CLI (`cf`)](https://developers.cloudflare.com/cf/) and run `cf init .` to auto-detect your framework or built static output and generate [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/):
 
-[vars]
-API_KEY = "env:API_KEY"
+```bash
+npm install --global cf
+cf init .      # Auto-detects framework and generates project config
+cf dev         # Local dev server in the Workers runtime
+cf deploy      # Build and deploy (or `cf deploy ./out` for static exports)
+```
 
-[[kv_namespaces]]
-binding = "CACHE"
-id = "your-namespace-id"
+For full-stack Next.js (App Router, SSR, Server Actions, middleware) on Cloudflare Workers, use [`vinext`](https://vinext.dev/) ([Next.js on Cloudflare Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/nextjs/)): `npx vinext check` → `npx vinext init` → `npm run build:vinext` → `npx @vinext/cloudflare deploy`.
+
+Customize the generated `cloudflare.config.ts` (`"type": "module"` in `package.json`, `cf` as devDependency) when adding bindings, modes, or custom domains:
+
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig } from 'cf/config';
+import * as entrypoint from './src/index.ts' with { type: 'cf-worker' };
+
+export default defineConfig({
+  worker: {
+    name: 'your-project',
+    entrypoint,
+    compatibilityDate: '2026-08-24',
+    env: {
+      API_KEY: bindings.secret(),
+      CACHE: bindings.kv({ id: 'your-namespace-id' }),
+    },
+  },
+});
 ```
 
 #### Deployment Workflow
 
 | Environment | Trigger | URL Pattern |
 |-------------|---------|-------------|
-| **Preview** | PR opened/updated | `preview-{branch}.{project}.pages.dev` |
-| **Staging** | Push to `develop` | `staging.{project}.pages.dev` |
-| **Production** | Push to `main` | `your-domain.com` |
+| **Preview** | PR opened/updated (Workers Builds) or `cf previews deploy` | `{preview-slug}-{worker}.{account}.workers.dev` |
+| **Staging** | `cf deploy --mode staging` | `{worker}-staging.{account}.workers.dev` |
+| **Production** | Push to `main` (Workers Builds) or `cf deploy` | `your-domain.com` |
 
 #### Key Patterns
 
 1. **Preview Deployments for Stakeholder Review**
    ```bash
-   # Every PR gets a unique URL
-   npx wrangler pages deploy out --project-name=your-project
-   # → https://preview-feature-123.your-project.pages.dev
+   # Automatic on PR (Workers Builds) or manual via cf CLI
+   cf previews deploy --preview-name feature-123
+   # Or for pre-built static exports:
+   cf previews deploy ./out --preview-name feature-123
    ```
 
 2. **Feature Flags at the Edge**
    ```typescript
    // middleware.ts
+   import { env } from 'cloudflare:workers';
+
    export async function middleware(request: Request) {
-     const flags = await env.KV.get('feature-flags', 'json');
+     const flags = await env.CACHE.get('feature-flags', 'json');
      if (flags?.newCheckout && request.url.includes('/checkout')) {
        return NextResponse.rewrite(new URL('/checkout-v2', request.url));
      }
@@ -157,6 +177,30 @@ id = "your-namespace-id"
    Application: internal-tools.example.com
    Policy: Allow authenticated users from @company.com
    ```
+
+#### Cloudflare Pages (Existing Projects)
+
+For existing static sites on Cloudflare Pages (`output: 'export'`):
+
+```toml
+# wrangler.toml
+name = "your-project"
+compatibility_date = "2026-01-31"
+pages_build_output_dir = "out"
+
+[vars]
+ENVIRONMENT = "production"
+
+[[kv_namespaces]]
+binding = "CACHE"
+id = "your-namespace-id"
+```
+
+```bash
+# Manual preview deploy to Cloudflare Pages
+npx wrangler pages deploy out --project-name=your-project
+# → https://preview-feature-123.your-project.pages.dev
+```
 
 ### 3. shadcn/ui Component Patterns
 

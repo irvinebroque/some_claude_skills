@@ -30,6 +30,7 @@ Build high-performance edge APIs with Workers, KV for caching, and Durable Objec
 | Service | Use Case | Characteristics |
 |---------|----------|-----------------|
 | **Workers** | Request handling, API logic | Stateless, 50ms CPU (free), 30s (paid) |
+| **Static Assets** | Frontend SPAs, static sites | Built-in edge asset serving alongside Worker APIs |
 | **KV** | Caching, config, sessions | Eventually consistent, fast reads |
 | **Durable Objects** | Real-time, coordination | Strongly consistent, single-threaded |
 | **R2** | File storage | S3-compatible, no egress fees |
@@ -105,38 +106,54 @@ function json(data: unknown, status = 200): Response {
 }
 ```
 
-### wrangler.toml Configuration
+### Project Setup (`cf` CLI)
 
-```toml
-name = "my-worker"
-main = "src/index.ts"
-compatibility_date = "2024-01-01"
+Install the [Cloudflare CLI (`cf`)](https://developers.cloudflare.com/cf/) and scaffold a new Worker (or auto-configure an existing app) to generate [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/) and Vite plugin setup automatically:
 
-# KV Namespaces
-[[kv_namespaces]]
-binding = "MEETING_CACHE"
-id = "abc123..."  # Production
-preview_id = "def456..."  # Dev
+```bash
+npm install --global cf
+cf init my-worker   # Scaffold a new Worker project (or `cf init .` in an existing project)
+cf dev              # Local dev server (Local Explorer at /cdn-cgi/local/explorer)
+cf deploy           # Build and deploy to Cloudflare Workers
+```
 
-[[kv_namespaces]]
-binding = "RATE_LIMIT"
-id = "ghi789..."
+For existing Wrangler projects (`wrangler.toml` or `wrangler.jsonc`), convert to `cloudflare.config.ts` with `cf migrate` ([Migrate a Wrangler project](https://developers.cloudflare.com/cf/wrangler/migrate/)).
 
-# Environment variables
-[vars]
-CACHE_TTL = "86400"
-RATE_LIMIT_REQUESTS = "100"
-RATE_LIMIT_WINDOW = "3600"
+### `cloudflare.config.ts` Configuration
 
-# Secrets (set via `wrangler secret put`)
-# API_KEY, DATABASE_URL, etc.
+Customize the generated `cloudflare.config.ts` to declare typed bindings, secrets, and triggers (`"type": "module"` is required in `package.json`, with `cf` as a devDependency):
 
-# Cron triggers
-[triggers]
-crons = ["0 */6 * * *"]  # Every 6 hours
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig, triggers } from 'cf/config';
+import * as entrypoint from './src/index.ts' with { type: 'cf-worker' };
 
-# Custom routes
-# routes = [{ pattern = "api.example.com/*", zone_name = "example.com" }]
+export default defineConfig({
+  worker: {
+    name: 'my-worker',
+    entrypoint,
+    compatibilityDate: '2026-08-24',
+    env: {
+      // KV Namespaces (local dev simulates KV automatically; add `dev: { remote: true }` for remote)
+      MEETING_CACHE: bindings.kv({ id: 'abc123...' }),
+      RATE_LIMIT: bindings.kv({ id: 'ghi789...' }),
+
+      // Environment variables
+      CACHE_TTL: bindings.text('86400'),
+      RATE_LIMIT_REQUESTS: bindings.text('100'),
+      RATE_LIMIT_WINDOW: bindings.text('3600'),
+
+      // Secrets (uploaded via `cf workers secrets update` or `cf deploy --secrets-file`)
+      API_KEY: bindings.secret(),
+    },
+    triggers: [
+      // Cron triggers
+      triggers.scheduled({ schedule: '0 */6 * * *' }), // Every 6 hours
+      // Custom routes
+      // triggers.fetch({ pattern: 'api.example.com/*', zone: 'example.com' }),
+    ],
+  },
+});
 ```
 
 ## KV Storage Patterns
@@ -311,13 +328,13 @@ async function handleAPI(request: Request, env: Env): Promise<Response> {
 ### Chat Room Example
 
 ```typescript
-// wrangler.toml
-// [[durable_objects.bindings]]
-// name = "CHAT_ROOMS"
-// class_name = "ChatRoom"
-// [[migrations]]
-// tag = "v1"
-// new_classes = ["ChatRoom"]
+// cloudflare.config.ts
+// exports: {
+//   ChatRoom: exports.durableObject({ storage: 'sqlite' }),
+// },
+// env: {
+//   CHAT_ROOMS: bindings.durableObject({ worker: 'my-worker', exportName: 'ChatRoom' }),
+// },
 
 export class ChatRoom {
   state: DurableObjectState;
@@ -380,30 +397,38 @@ export default {
 
 ## Deployment & Debugging
 
-### Commands
+### Commands (`cf` CLI)
 
 ```bash
-# Development
-npx wrangler dev                    # Local dev server
-npx wrangler dev --remote           # Dev against real KV/DO
+# Project setup & type generation
+cf init my-worker                            # Scaffold a new Worker project
+cf init .                                    # Auto-configure an existing project
+cf workers types                             # Generate .cloudflare/types/index.d.ts
+
+# Development (add `dev: { remote: true }` on bindings for remote resources)
+cf dev                                       # Local dev server
 
 # Deployment
-npx wrangler deploy                 # Deploy to production
-npx wrangler deploy --env staging   # Deploy to staging
+cf build                                     # Build to .cloudflare/output/v1/
+cf deploy                                    # Deploy to production
+cf deploy --mode staging                     # Deploy staging mode
+cf previews deploy --preview-name my-branch  # Deploy a Worker Preview
 
 # Secrets
-npx wrangler secret put API_KEY     # Set secret
-npx wrangler secret list            # List secrets
+cf workers secrets update API_KEY --worker my-worker  # Set a secret
+cf workers secrets list --worker my-worker            # List secrets
+cf deploy --secrets-file .env.prod                    # Upload secrets with deploy
 
-# KV Management
-npx wrangler kv:key list --namespace-id=xxx
-npx wrangler kv:key get --namespace-id=xxx "key"
-npx wrangler kv:key delete --namespace-id=xxx "key"
+# KV Management (add `--local` for local dev state)
+cf kv keys list --namespace-id=xxx
+cf kv keys get --namespace-id=xxx "key" --text
+cf kv keys delete --namespace-id=xxx "key"
 
-# Logs
-npx wrangler tail                   # Real-time logs
-npx wrangler tail --format=pretty   # Formatted output
+# Logs (enable Workers Logs on the Worker first)
+cf observability tail --worker my-worker
 ```
+
+> Existing Wrangler projects (`wrangler.toml`/`wrangler.jsonc`) can run `cf migrate` to convert to `cloudflare.config.ts`, or continue using `npx wrangler dev` / `npx wrangler deploy`.
 
 ### Error Codes
 
@@ -477,16 +502,21 @@ export default {
 }
 ```
 
-### ❌ Secrets in wrangler.toml
+### ❌ Hardcoding secrets in `cloudflare.config.ts`
 
-```toml
-# ❌ ANTI-PATTERN: Secrets in config (committed to git!)
-[vars]
-API_KEY = "sk-live-xxxxx"
+```typescript
+// ❌ ANTI-PATTERN: Secrets committed to git!
+env: {
+  API_KEY: bindings.text('sk-live-xxxxx'),
+}
 
-# ✅ CORRECT: Use wrangler secret
-# Run: npx wrangler secret put API_KEY
-# Access: env.API_KEY
+// ✅ CORRECT: Declare secret binding and supply values via cf CLI or .dev.vars
+env: {
+  API_KEY: bindings.secret(),
+}
+// Production: cf workers secrets update API_KEY --worker my-worker
+// Or bulk:    cf deploy --secrets-file .env.prod
+// Local dev:  put API_KEY=... in .dev.vars (gitignored)
 ```
 
 ### ❌ Ignoring KV eventual consistency

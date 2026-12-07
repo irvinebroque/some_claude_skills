@@ -40,9 +40,9 @@ module.exports = withPWA({
 });
 ```
 
-## Static Export (Cloudflare Pages)
+## Static Export (Cloudflare Workers & Pages)
 
-For `output: 'export'`, next-pwa can't generate SW at build time. Use manual approach:
+For `output: 'export'` (deployable to [Cloudflare Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/) via `cf deploy ./out` with the [`cf` CLI](https://developers.cloudflare.com/cf/) and optional [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/), or to Cloudflare Pages), `next-pwa` can't generate SW at build time. Use manual approach:
 
 ### 1. Create Custom Service Worker
 
